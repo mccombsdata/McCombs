@@ -1,6 +1,6 @@
 """Fixing the Fizz | streamlined, client-facing Streamlit application.
 
-Seven client-facing views; no uploaded CSV data bundled or persisted.
+Eight client-facing views; no uploaded CSV data bundled or persisted.
 Source grain: store x item x sampled Thursday; FTPR: store x item six-week summary.
 All lost-sales estimates are scenarios, not measured losses.
 """
@@ -28,7 +28,7 @@ BLUE = '#2268C5'
 GRAY = '#A6B1C0'
 SECTIONS = ['Overview', 'Annualized Impact', 'Forecast Simulator',
             'Brand Leaderboard', 'Store × Brand Heatmap',
-            'Store × Vendor Heatmap', 'FTPR']
+            'Store × Vendor Heatmap', 'Vendor Leaderboard', 'FTPR']
 
 st.set_page_config(page_title='Fixing the Fizz | Retail Availability Insights',
                    page_icon='🥤', layout='wide', initial_sidebar_state='expanded')
@@ -601,9 +601,77 @@ with views[5]:
 
 
 # ----------------------------------------------------------------------
-# 7. FTPR
+# 7. Vendor Leaderboard
 # ----------------------------------------------------------------------
 with views[6]:
+    if active=='Vendor Leaderboard':
+        st.markdown('### Vendor leaderboard')
+        st.caption('Compare all vendors in the selected scope. Sort by performance, sales, fulfillment, or modeled opportunity.')
+        if daily.empty:
+            st.info('No sales observations match these filters.')
+        else:
+            rows=get_model_rows(95)
+            vendor=summarize_model(rows,['vendor'],95)
+            # FTPR is a six-week, store-item summary. Aggregate at vendor
+            # grain first; do not join it directly to sampled daily rows.
+            if ftpr.empty:
+                vendor['ftpr']=np.nan
+                vendor['ftpr_coverage_pct']=np.nan
+            else:
+                fulfillment=ftpr_summary(ftpr,'vendor')
+                vendor=vendor.merge(
+                    fulfillment[['vendor','ftpr','ftpr_coverage_pct']],
+                    on='vendor',how='left',validate='one_to_one',sort=False,
+                )
+            vendor['In-stock missing (%)']=100-vendor['coverage_pct']
+            vendor['Gap to 95% (pp)']=(95-vendor['avg_instock']).clip(lower=0)
+            vendor['Sales · estimated annual ($)']=(
+                vendor['sales']*annual_factor if pd.notna(annual_factor) else np.nan
+            )
+            vendor['Opportunity · annualized @ 50% ($)']=(
+                vendor['potential_sales_100']*annual_factor*.5
+                if pd.notna(annual_factor) else np.nan
+            )
+            sorting=st.selectbox('Sort leaderboard by',
+                ['Lowest in-stock','Highest in-stock','Highest sales',
+                 'Largest modeled opportunity','Lowest FTPR','Highest FTPR'],
+                key='vendor_leaderboard_sort')
+            modes={
+                'Lowest in-stock':('avg_instock',True),
+                'Highest in-stock':('avg_instock',False),
+                'Highest sales':('sales',False),
+                'Largest modeled opportunity':('potential_sales_100',False),
+                'Lowest FTPR':('ftpr',True),
+                'Highest FTPR':('ftpr',False),
+            }
+            by,ascending=modes[sorting]
+            vendor=vendor.sort_values(by,ascending=ascending,na_position='last').reset_index(drop=True)
+            table=vendor[['vendor','sales','avg_instock','coverage_pct',
+                         'In-stock missing (%)','Gap to 95% (pp)','ftpr',
+                         'ftpr_coverage_pct','Sales · estimated annual ($)',
+                         'Opportunity · annualized @ 50% ($)']].copy()
+            table=table.rename(columns={
+                'vendor':'Vendor','sales':'Recorded sales ($)',
+                'avg_instock':'In-stock (%)',
+                'coverage_pct':'In-stock coverage (%)',
+                'ftpr':'FTPR (%)','ftpr_coverage_pct':'FTPR coverage (%)',
+            })
+            metric_table(table,{'In-stock (%)':'availability','FTPR (%)':'availability'},
+                cov_col='In-stock coverage (%)',threshold=min_coverage,
+                key='vendor_full_ranking',height=590,
+                per_metric_coverage={
+                    'In-stock (%)':'In-stock coverage (%)',
+                    'FTPR (%)':'FTPR coverage (%)',
+                })
+            download(table,'vendor_leaderboard.csv','vendor_full_export')
+            st.caption('In-stock uses the selected Thursday sales dates. FTPR uses its separate six-week window. '
+                       'Annualized estimates require the full date range; the 95% target and 50% recovery '
+                       'assumption are illustrative, not confirmed lost sales.')
+
+# ----------------------------------------------------------------------
+# 8. FTPR
+# ----------------------------------------------------------------------
+with views[7]:
     if active=='FTPR':
         st.markdown('### First-time pick performance')
         if ftpr.empty:
