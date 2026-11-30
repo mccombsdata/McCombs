@@ -12,14 +12,14 @@ import pandas as pd
 import plotly.graph_objects as go
 from plotly.colors import hex_to_rgb
 
-NAVY = '#15375B'
+NAVY = '#333F48'
 BLUE = '#2268C5'
 TEAL = '#61AEC0'
 GOLD = '#E8C163'
 ORANGE = '#EA925A'
 RED = '#D54C4C'
 GRAY = '#A6B1C0'
-GRID = '#E9EFF7'
+GRID = '#EDE7E1'
 
 # Metric in percentage units (0–100). Red below 70; blue at 95+.
 HIGH_GOOD = [(0,RED),(69.999,RED),(80,ORANGE),(90,GOLD),(93,TEAL),(95,BLUE),(100,BLUE)]
