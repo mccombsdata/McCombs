@@ -1,6 +1,6 @@
 """Fixing the Fizz | streamlined, client-facing Streamlit application.
 
-Exactly six analytical views; no uploaded CSV data bundled or persisted.
+Seven client-facing views; no uploaded CSV data bundled or persisted.
 Source grain: store x item x sampled Thursday; FTPR: store x item six-week summary.
 All lost-sales estimates are scenarios, not measured losses.
 """
@@ -27,7 +27,8 @@ RED = '#D54C4C'
 BLUE = '#2268C5'
 GRAY = '#A6B1C0'
 SECTIONS = ['Overview', 'Annualized Impact', 'Forecast Simulator',
-            'Brand Leaderboard', 'Store × Brand Heatmap', 'FTPR']
+            'Brand Leaderboard', 'Store × Brand Heatmap',
+            'Store × Vendor Heatmap', 'FTPR']
 
 st.set_page_config(page_title='Fixing the Fizz | Retail Availability Insights',
                    page_icon='🥤', layout='wide', initial_sidebar_state='expanded')
@@ -64,17 +65,51 @@ def read_ftpr(raw: bytes) -> pd.DataFrame:
     return load_ftpr(io.BytesIO(raw))
 
 
-def dollar(v, decimals=1) -> str:
+def dollar(v) -> str:
+    """Client display only: whole-dollar amounts with thousands separators."""
     if pd.isna(v) or not np.isfinite(float(v)):
         return '—'
-    v=float(v)
-    if abs(v)>=1e6: return f'${v/1e6:,.{decimals}f}M'
-    if abs(v)>=1e3: return f'${v/1e3:,.0f}K'
-    return f'${v:,.0f}'
+    return f'${float(v):,.0f}'
 
 
 def pct(v) -> str:
+    """Percentages use one decimal place everywhere in the UI."""
     return '—' if pd.isna(v) else f'{float(v):.1f}%'
+
+
+def table_formatters(frame: pd.DataFrame) -> dict:
+    """Return formatting rules without altering numeric data or its sorting.
+
+    Percentages are already stored on a 0–100 scale (not 0–1), and dollars
+    are stored in USD. Keep the raw numeric values for ranking and CSV export.
+    """
+    formats = {}
+    for col in frame.columns:
+        if not pd.api.types.is_numeric_dtype(frame[col]):
+            continue
+        name = str(col).lower()
+        if name in ('store_id', 'item_id') or name.endswith('_id'):
+            continue  # Identifiers are labels, not quantities.
+        is_percent = (
+            '%' in name or 'pct' in name or 'rate' in name
+            or 'instock' in name or 'in-stock' in name
+            or 'ftpr' in name or 'nil-pick' in name
+            or 'pre-sub' in name or 'presub' in name
+        )
+        is_money = (
+            '$' in name or 'sales' in name or 'revenue' in name
+            or 'opportunity' in name or 'shortfall' in name
+            or 'recovered' in name or 'gross' in name
+            or 'sampled_gap' in name or 'price' in name
+        )
+        if is_percent:
+            # "pp" is a difference in percentage points, not a relative percent.
+            formats[col] = '{:,.1f} pp' if '(pp)' in name else '{:,.1f}%'
+        elif is_money:
+            formats[col] = '${:,.0f}'
+        else:
+            formats[col] = '{:,.0f}'
+    return formats
 
 
 def plot(fig, *, key: str):
@@ -108,6 +143,8 @@ def metric_table(frame:pd.DataFrame, color_map:dict|None=None,
         styler=style_ratings(frame, color_map or {},
                          coverage_col=cov_col if cov_col in frame else None,
                          min_coverage=threshold)
+    # Format every client-facing table consistently; colors and raw values remain intact.
+    styler = styler.format(table_formatters(frame), na_rep='—')
     return st.dataframe(styler, hide_index=True, use_container_width=True,
                         height=height, key=key, on_select=on_select,
                         selection_mode='single-row' if on_select!='ignore' else 'multi-row')
@@ -136,10 +173,14 @@ def brand_bars(df:pd.DataFrame, label:str, value:str, *, color='brand', limit=10
                        else '%{y}<br>Value: $%{x:,.0f}<extra></extra>')))
     fig.update_layout(showlegend=False)
     fig.update_xaxes(title=x_title, ticksuffix='%' if units=='%' else '',
-                     tickprefix='$' if units=='$' else '', showgrid=False,
+                     tickprefix='$' if units=='$' else '', tickformat=',.1f' if units=='%' else ',.0f',
+                     showgrid=False,
                      range=[0,105] if units=='%' else None)
     fig.update_yaxes(title='',automargin=True)
-    return simple_plotly(fig,height or max(310,44*len(s)+60))
+    fig = simple_plotly(fig,height or max(310,44*len(s)+60))
+    if units == '$':
+        fig.update_layout(margin=dict(l=5,r=135,t=12,b=20))
+    return fig
 
 
 def sales_trend(daily:pd.DataFrame):
@@ -151,7 +192,7 @@ def sales_trend(daily:pd.DataFrame):
         fill='tozeroy',fillcolor='rgba(191,87,0,.08)',name='Recorded sales',
         hovertemplate='%{x|%b %d, %Y}<br>Recorded sales: $%{y:,.0f}<extra></extra>')
     fig.update_xaxes(title='',showgrid=False)
-    fig.update_yaxes(title='Recorded Thursday sales',tickprefix='$',rangemode='tozero')
+    fig.update_yaxes(title='Recorded Thursday sales',tickprefix='$',tickformat=',.0f',rangemode='tozero')
     return simple_plotly(fig,370)
 
 
@@ -284,8 +325,8 @@ with views[0]:
         recovered=gross*annual_factor*.5 if pd.notna(annual_factor) else np.nan
         st.markdown('### Executive overview')
         a,b,c,d=st.columns(4,gap='medium')
-        a.metric('Recorded sales',dollar(recorded_sales,2))
-        b.metric('Estimated annual sales',dollar(annual_sales,2))
+        a.metric('Recorded sales',dollar(recorded_sales))
+        b.metric('Estimated annual sales',dollar(annual_sales))
         c.metric('Observed in-stock',pct(daily['instock_pct'].mean()) if len(daily) else '—')
         d.metric('Modeled annual opportunity',dollar(recovered))
         st.caption('Sales reflect weekly Thursday snapshots. Annual estimates require the full date range; opportunity uses historical healthy-availability sales and an illustrative 50% recovery assumption.')
@@ -318,8 +359,8 @@ with views[1]:
     if active=='Annualized Impact':
         st.markdown('### Annualized impact')
         a,b,c=st.columns(3,gap='medium')
-        a.metric('Recorded Thursday sales',dollar(recorded_sales,2))
-        b.metric('Estimated annual sales',dollar(annual_sales,2))
+        a.metric('Recorded Thursday sales',dollar(recorded_sales))
+        b.metric('Estimated annual sales',dollar(annual_sales))
         c.metric('Open-day extrapolation',f'{annual_factor:.2f}×' if pd.notna(annual_factor) else '—')
         st.caption('363 assumed open trading days ÷ 50 observed open Thursdays = 7.26×. The multiplier assumes sampled Thursdays approximate other trading days.')
         method=st.segmented_control('Historical healthy-sales benchmark',
@@ -424,7 +465,10 @@ with views[2]:
                                  ('on_order_qty','On order'),('in_whse_qty','In warehouse')]:
                     if col in subset:
                         details.append({'Indicator':name,'Average units':subset[col].mean()})
-                if details: st.dataframe(pd.DataFrame(details),hide_index=True,use_container_width=True)
+                if details:
+                    detail_frame = pd.DataFrame(details)
+                    st.dataframe(detail_frame.style.format({'Average units':'{:,.0f}'}, na_rep='—'),
+                                 hide_index=True,use_container_width=True)
                 for col,label in [('carry_status_desc','Carry status'),('sys_repl_desc','Replenishment setting'),
                                   ('delivery_days_SYNTHETIC','Delivery cadence (synthetic)'),
                                   ('avg_delivery_time_SYNTHETIC','Delivery timing (synthetic)'),
@@ -470,8 +514,6 @@ with views[3]:
         top=top.rename(columns={'brand':'Brand','sales':'Recorded sales ($)',
                    'avg_instock':'In-stock (%)','coverage_pct':'In-stock coverage (%)',
                    'ftpr':'FTPR (%)','ftpr_coverage_pct':'FTPR coverage (%)'})
-        for c in top.select_dtypes(include='number').columns:
-            top[c]=top[c].round(2)
         metric_table(top,{'In-stock (%)':'availability','FTPR (%)':'availability'},
                      cov_col='In-stock coverage (%)',threshold=min_coverage,
                      key='brand_full_ranking',height=590,
@@ -512,9 +554,54 @@ with views[4]:
 
 
 # ----------------------------------------------------------------------
-# 6. FTPR
+# 6. Store x Vendor Heatmap
 # ----------------------------------------------------------------------
 with views[5]:
+    if active=='Store × Vendor Heatmap':
+        st.markdown('### Store × vendor availability')
+        st.caption('Compare suppliers across stores. Blue signals higher observed in-stock rates; red signals lower rates. Gray indicates missing or insufficient data.')
+        if daily.empty or 'vendor' not in daily.columns:
+            st.info('No vendor-level sales observations for the selected filters.')
+        else:
+            vendor_totals=summarized(daily,'vendor').sort_values('sales',ascending=False)
+            vendors=vendor_totals['vendor'].dropna().astype(str).tolist()
+            if not vendors:
+                st.info('No vendors are available for the selected filters.')
+            else:
+                # There are 12 vendors in the supplied case; show all by default.
+                matrix_data=summarized(daily,['store_id','vendor'])
+                fig,_=availability_matrix(matrix_data,vendors,min_coverage,dimension='vendor')
+                fig.update_layout(title=None,margin=dict(l=5,r=15,t=150,b=20))
+                fig.update_xaxes(tickangle=-50,tickfont=dict(size=10))
+                plot(fig,key='store_vendor_heatmap')
+                st.caption(f'{len(vendors):,} vendors across {daily["store_id"].nunique():,} stores · vendors ordered by recorded sales. In-stock rates are unweighted averages of available observations.')
+                with st.expander('Explore vendor performance',expanded=False):
+                    mode=st.segmented_control('Compare by',options=['Store','Vendor'],
+                                              default='Store',key='vendor_drill_mode') or 'Store'
+                    if mode=='Store':
+                        selected=st.selectbox('Select store',sorted(daily['store_id'].astype(str).unique()),
+                                              key='inspect_vendor_store')
+                        subset=daily[daily['store_id'].astype(str).eq(selected)]
+                        group=summarized(subset,'vendor')
+                        label='vendor'
+                    else:
+                        selected=st.selectbox('Select vendor',vendors,key='inspect_specific_vendor')
+                        subset=daily[daily['vendor'].astype(str).eq(selected)]
+                        group=summarized(subset,'store_id')
+                        label='store_id'
+                    group['coverage_pct']=100-group['missing_instock_pct']
+                    group=group.sort_values('avg_instock',ascending=True,na_position='last')
+                    metric_table(group[[label,'sales','avg_instock','coverage_pct','products']],
+                                 {'avg_instock':'availability'},threshold=min_coverage,
+                                 key='vendor_drill_table',height=400)
+                    download(group,'store_vendor_availability.csv','vendor_store_export')
+                    st.caption('Differences may reflect product assortment and demand mix, not just supplier execution.')
+
+
+# ----------------------------------------------------------------------
+# 7. FTPR
+# ----------------------------------------------------------------------
+with views[6]:
     if active=='FTPR':
         st.markdown('### First-time pick performance')
         if ftpr.empty:
@@ -542,7 +629,7 @@ with views[5]:
                 section_title('Brand-level fulfillment')
                 shown=rank[['brand','ftpr','nil','presub','ftpr_coverage_pct','pairs','orders']].rename(columns={
                     'brand':'Brand','ftpr':'FTPR (%)','nil':'Nil-pick (%)','presub':'Pre-sub (%)',
-                    'ftpr_coverage_pct':'FTPR coverage (%)','pairs':'Store-item records','orders':'Order units'}).round(2)
+                    'ftpr_coverage_pct':'FTPR coverage (%)','pairs':'Store-item records','orders':'Order units'})
                 metric_table(shown,{'FTPR (%)':'availability','Nil-pick (%)':'nil'},
                              cov_col='FTPR coverage (%)',threshold=min_coverage,
                              key='ftpr_detail',height=520)
@@ -558,8 +645,8 @@ with views[5]:
                     text=compare['brand'].astype(str),
                     hovertemplate='%{text}<br>Same-window in-stock: %{x:.1f}%<br>FTPR: %{y:.1f}%<extra></extra>'))
                 fig.add_hline(y=95,line_dash='dot',line_color=BURNT,opacity=.6)
-                fig.update_xaxes(title='In-stock availability during FTPR window (%)',range=[0,102],ticksuffix='%')
-                fig.update_yaxes(title='Reported FTPR (%)',range=[0,102],ticksuffix='%')
+                fig.update_xaxes(title='In-stock availability during FTPR window (%)',range=[0,102],ticksuffix='%',tickformat='.1f')
+                fig.update_yaxes(title='Reported FTPR (%)',range=[0,102],ticksuffix='%',tickformat='.1f')
                 plot(simple_plotly(fig,390),key='ftpr_vs_instock')
                 st.caption('Each dot is a brand. Different denominators and product mixes can affect correlations; this does not establish causation.')
 
