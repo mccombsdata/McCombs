@@ -1,4 +1,4 @@
-"""Fixing the Fizz v5 | Tableau-inspired Streamlit dashboard.
+"""Fixing the Fizz v6 | Tableau-inspired Streamlit dashboard.
 
 Viewer uploads both CSVs anew each browser session. Data is processed by the
 Streamlit server; never put source data in a public repository. Metrics are
@@ -15,6 +15,8 @@ import streamlit as st
 
 from analysis import align_ftpr, ftpr_summary, load_daily, load_ftpr, mismatch_stats, summarized
 from opportunity import price_reference, make_model_rows, model_check
+from annual_model import sample_calendar_info, CLOSED_DATES
+from v6_views import annualization_view
 from v5_views import leaderboard_view, simulator_view, opportunity_view
 import hashlib
 from visuals import (
@@ -23,7 +25,7 @@ from visuals import (
     style_plot, style_ratings,
 )
 
-st.set_page_config(page_title='Fixing the Fizz | DSD Decision Lab v5',
+st.set_page_config(page_title='Fixing the Fizz | DSD Decision Lab v6',
                    page_icon='🥤', layout='wide', initial_sidebar_state='expanded')
 
 st.markdown('''<style>
@@ -146,7 +148,7 @@ def reset_filters():
     st.rerun()
 
 # ---------- Header + data entry ----------
-st.markdown('''<div class="hero"><span class="pill">McCOMBS × RETAIL DSD · DECISION LAB V5</span>
+st.markdown('''<div class="hero"><span class="pill">McCOMBS × RETAIL DSD · DECISION LAB V6</span>
 <h1>🥤 Fixing the Fizz</h1><p>Turn store-level availability, brand economics, and online fulfillment into clear investigation priorities.</p></div>''',
 unsafe_allow_html=True)
 
@@ -156,7 +158,7 @@ upload_daily=st.sidebar.file_uploader('1 · Daily sales and inventory',type=['cs
 upload_ftpr=st.sidebar.file_uploader('2 · FTPR summary',type=['csv'],key='file_ftpr')
 if upload_daily is None or upload_ftpr is None:
     st.info('Upload both CSVs in the sidebar to open the interactive dashboard. No case datasets are embedded in this code.')
-    st.caption('V5 adds a complete brand leaderboard, 95% what-if revenue scenarios, Pareto rankings, and product-store root-cause drilldowns.')
+    st.caption('V6 adds full-year annualization and historical healthy-inventory sales benchmarks while retaining the V5 diagnostic screens.')
     st.stop()
 try:
     full_daily=parse_daily(upload_daily.getvalue())
@@ -202,7 +204,7 @@ rate_sort=st.sidebar.radio('Rate leaderboard order',['Worst first','Best first']
 worst_first=rate_sort=='Worst first'
 st.sidebar.caption('FTPR calculations always use the full FTPR six-week window; the sales-date filter only affects sampled-date charts and summaries.')
 
-st.sidebar.markdown('**V5 opportunity model**')
+st.sidebar.markdown('**Opportunity model assumptions**')
 v5_target=st.sidebar.slider('In-stock scenario target (%)',70,100,95,1,key='v5_target',
     help='Analytical what-if target, not an approved Walmart target.')
 v5_base_recovery=st.sidebar.slider('Modeled demand recovery (%)',0,100,50,5,key='v5_base_recovery',
@@ -212,13 +214,20 @@ if daily.empty and ftpr.empty:
     st.warning('No records match your filters. Reset or widen your selections.')
     st.stop()
 
-k1,k2,k3,k4,k5=st.columns(5,gap='small')
-k1.metric('Recorded sales · sampled dates',cash(daily['sales_amt'].sum()) if len(daily) else '—')
-k2.metric('Units sold',f'{daily["unit_qty"].sum():,.0f}' if len(daily) else '—')
-k3.metric('Observed in-stock',percent(daily['instock_pct'].mean()) if len(daily) else '—')
-k4.metric('In-stock data coverage',percent(pct_coverage(daily)))
-k5.metric('Brands selected',str(daily['brand'].nunique()))
-st.caption('Sales reflect the 52 **sampled observation dates**, not 365 daily totals. Availability and reported FTPR averages are unweighted; missing rates are excluded. Rates and dollars are perturbed case figures.')
+cal=sample_calendar_info(full_daily)
+selected_full_date_span=(not isinstance(chosen_dates,(list,tuple)) or
+    (len(chosen_dates)==2 and chosen_dates[0]==d0 and chosen_dates[1]==d1))
+annual_factor=cal['annual_factor'] if cal['complete_sample'] and selected_full_date_span else np.nan
+open_thursday=daily.loc[~daily['date'].dt.strftime('%Y-%m-%d').isin(CLOSED_DATES)]
+annual_sales=open_thursday['sales_amt'].sum()*annual_factor if pd.notna(annual_factor) else np.nan
+k1,k2,k3,k4,k5,k6=st.columns(6,gap='small')
+k1.metric('Sales · observed Thursdays',cash(daily['sales_amt'].sum()) if len(daily) else '—')
+k2.metric('Annualized sales · modeled',cash(annual_sales) if pd.notna(annual_sales) else '—')
+k3.metric('Units · sampled dates',f'{daily["unit_qty"].sum():,.0f}' if len(daily) else '—')
+k4.metric('Observed in-stock',percent(daily['instock_pct'].mean()) if len(daily) else '—')
+k5.metric('In-stock data coverage',percent(pct_coverage(daily)))
+k6.metric('Brands selected',str(daily['brand'].nunique()))
+st.caption('Sales are daily Thursday observations, not weekly totals. Annualized dollars extrapolate the 50 open Thursdays to an assumed 363 trading days (factor 7.26×), and are **not actual recorded annual sales**. Date-range subsets are not automatically extrapolated. Availability/FTPR percentages are never scaled.')
 
 st.markdown('**Performance legend** · Higher is better for in-stock, FTPR, and pre-substitution pick rate. Thresholds are exploratory, not official Walmart targets.')
 legend()
@@ -232,22 +241,26 @@ if st.session_state.get('v5_price_signature') != price_signature:
     st.session_state['v5_pair_prices']=pair_prices
     st.session_state['v5_item_prices']=item_prices
     st.session_state['v5_price_signature']=price_signature
-model_rows=make_model_rows(daily,st.session_state['v5_pair_prices'],
+# Exclude Thanksgiving and Christmas closures from modeled stockout revenue.
+# Keep closure dates in raw observed-sales trends and original data exports.
+model_rows=make_model_rows(open_thursday,st.session_state['v5_pair_prices'],
                            st.session_state['v5_item_prices'],target=v5_target)
 
 # ---------- Views ----------
-views=st.tabs(['V5 · Brand leaderboard','V5 · Revenue simulator','V5 · Opportunity drilldowns',
+views=st.tabs(['V6 · Annualized impact','Brand leaderboard · sampled','Forecast simulator · sampled','Opportunity drilldowns · sampled',
               'Executive overview','Brand comparison','Store × brand heatmap',
               'Opportunity finder','FTPR & picking','Trends & operations','Data quality'])
 with views[0]:
-    leaderboard_view(model_rows,ftpr,v5_target,v5_base_recovery,min_coverage)
+    annualization_view(daily,full_daily,model_rows,v5_target,v5_base_recovery,selected_full_date_span)
 with views[1]:
-    simulator_view(model_rows,ftpr,v5_target,v5_base_recovery,min_coverage)
+    leaderboard_view(model_rows,ftpr,v5_target,v5_base_recovery,min_coverage)
 with views[2]:
+    simulator_view(model_rows,ftpr,v5_target,v5_base_recovery,min_coverage)
+with views[3]:
     opportunity_view(model_rows,ftpr,v5_target,v5_base_recovery,min_coverage)
 
 
-with views[3]:
+with views[4]:
     st.subheader('Executive overview')
     if len(daily):
         by_category=summarized(daily,'category_desc')
@@ -277,7 +290,7 @@ with views[3]:
     else:
         st.info('No sampled daily observations selected.')
 
-with views[4]:
+with views[5]:
     st.subheader('Brand comparison explorer')
     st.caption('Compare up to five brands, then drill down within shared categories. Bars encode performance, not brand identity.')
     if len(daily):
@@ -329,7 +342,7 @@ with views[4]:
     else:
         st.info('No daily records for this selection.')
 
-with views[5]:
+with views[6]:
     st.subheader('Store × brand heatmap')
     st.caption('Every colored cell represents a measured in-stock rate. Gray cells indicate missing or insufficiently covered data.')
     if len(daily):
@@ -359,7 +372,7 @@ with views[5]:
     else:
         st.info('No daily records for this selection.')
 
-with views[6]:
+with views[7]:
     st.subheader('Opportunity finder')
     st.caption('Prioritizes investigation using recorded sales, rate coverage, and gap to a user-selected reference. **This is not a lost-sales estimate.**')
     if len(daily):
@@ -392,7 +405,7 @@ with views[6]:
     else:
         st.info('No daily records for this selection.')
 
-with views[7]:
+with views[8]:
     st.subheader('FTPR & online order-picking performance')
     st.caption('FTPR period is fixed to the ~six-week window. Sales-date slicer does **not** change these reported rates or paired same-window calculations.')
     if len(ftpr):
@@ -462,7 +475,7 @@ with views[7]:
     else:
         st.info('No FTPR rows match current dimensions.')
 
-with views[8]:
+with views[9]:
     st.subheader('Trends & synthetic operations')
     if len(daily):
         time_lines(daily,reference)
@@ -497,7 +510,7 @@ with views[8]:
     else:
         st.info('No sampled daily rows available.')
 
-with views[9]:
+with views[10]:
     st.subheader('Data quality & measurement notes')
     if len(daily):
         q=summarized(daily,'category_desc')
@@ -529,4 +542,4 @@ with views[9]:
 ''')
 
 st.divider()
-st.caption('Fixing the Fizz · V5 academic diagnostic prototype · source CSVs intentionally excluded from GitHub · no persistent data database')
+st.caption('Fixing the Fizz · V6 academic diagnostic prototype · source CSVs intentionally excluded from GitHub · no persistent data database')

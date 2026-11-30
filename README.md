@@ -1,64 +1,33 @@
-# Fixing the Fizz — Walmart DSD Decision Lab V5
+# Fixing the Fizz — V6 | Sampled-Thursday annualization
 
-A Streamlit BI dashboard for the deidentified/perturbed **McCombs Fixing the Fizz** academic case. Built on V4: the red-to-blue Tableau-style availability and FTPR charts, store × brand heatmap, comparisons, operations, and data quality views are preserved.
+**V6 adds a more transparent scale-of-business view and a separately labeled actual-sales benchmark, while retaining the V5 dashboard features.** The two Walmart case CSVs are still uploaded manually each session. The ZIP contains no case data.
 
-## What's new in V5
+## Upgrade the existing Streamlit/GitHub app
 
-1. **Complete sortable brand leaderboard:** all brands in the current filter (57 in the full provided file); recorded sales, unweighted and forecast-demand-weighted in-stock, coverage, reported FTPR and its coverage, gap to target, store count, product count, and modeled scenario dollars. Sort by clicking column headers, pick ranking order, or click a row for brand/store drilldowns.
-2. **Product × store × sampled-date revenue scenario:** 
+Unzip and replace the files in the **root of your existing GitHub repository** (not the ZIP itself). Keep `app.py`, `analysis.py`, `visuals.py`, `opportunity.py`, `v5_views.py`, `requirements.txt`, `.streamlit/config.toml`, and `.gitignore`. **Add `annual_model.py` and `v6_views.py`.** Optionally add `tests/` and update this README. Commit the changes to the branch Streamlit deploys. You do **not** need a new Streamlit app or link. Upload your two CSVs in the app sidebar after redeployment.
 
-   `forecast_units * max(0, (target_instock_pct - observed_instock_pct) / 100) * estimated_unit_price * assumed_recovery_fraction`
+## Changes
 
-   Estimated price = positive historical recorded sales divided by positive historical units for that store-item, falling back to an item-level price when necessary. Rows with missing or invalid availability, demand, or price are **excluded from modeled dollars**; coverage is reported. The default target is 95%, *not a confirmed Walmart objective*. The model is not an observed lost-sales calculation; forecast is an imperfect demand proxy and recovery is an assumption.
-3. **Recovery simulator:** adjustable target (sidebar), base recovery (sidebar), conservative and optimistic recoveries (Revenue simulator tab); three scenarios and brand-level dollar contributions; coverage and model caveats.
-4. **Ranked Pareto opportunities:** brand/store/product or aggregates; interactive row selection and CSV export; top-10 concentration and top-25 Pareto with cumulative share.
-5. **Diagnostic drilldown:** choose a ranked store/product and see sampled-date inventory/in-stock trends, on-hand/pipeline/on-order/in-transit/in-warehouse summaries, carry and replenishment status, simulated delivery schedule/time and merchandiser minutes, and same-window store-item FTPR where applicable. Observational, **not causal**.
+1. **Annualized KPI** at the top, alongside the unmodified recorded-Thursday sales. The annualized estimate is disabled when the global date range is shortened.
+2. **V6 Annualized impact** tab opens first. Calculates an illustrative annual estimate using 50 open Thursday observations and 363 assumed annual trading days, a **7.26×** multiplier (not 7×). Thanksgiving, Nov. 27, 2025, and Christmas, Dec. 25, 2025, remain in observed sales but are excluded from normal-day extrapolation.
+3. **Historical healthy-inventory benchmark**: at each store × item, compare sales on below-target in-stock days to its own sales on at least 8 days with availability >= target. Choose the historical median or mean as reference and adjust the gap toward the selected target availability. Positive and negative differences net within each store-item before flooring positive net gaps. Model excludes closure dates, missing or invalid sales / availability, and contradictory 0%-in-stock with positive-sales observations. This is descriptive **not causal** and **not verified lost revenue**.
+4. **Side-by-side forecast-demand scenario**: the V5 model is still available, and now excludes the two closure Thursdays from its opportunity calculations. Its forecast-base opportunity is *not* the same metric as historical observed-sales gaps. Both modeled scenarios can be annualized under the same clearly stated 7.26× assumption.
+5. **Annualized brand and store rankings**, CSV export of the underlying store-product audit, and transparent coverage and recovery assumptions. Existing all-brand leaderboard, heatmap, Pareto, inventory diagnostics, FTPR analysis, and manual uploading remain.
 
-## Deploy over your existing V4 app (no new website necessary)
+## Interpretation and caveats
 
-1. Download and unzip the V5 archive.
-2. In your **existing GitHub repository**, replace the root `app.py`, `analysis.py`, `visuals.py`, `requirements.txt`, and `README.md` with the V5 versions.
-3. **Add two new required files** to the repository root: `opportunity.py` and `v5_views.py`.
-4. Optionally update `.streamlit/config.toml`, and commit. Streamlit Community Cloud will redeploy the connected app at the same URL.
-5. Open the site and upload **both original CSVs**, as before. Do not upload these CSVs to GitHub.
+- All Thursday observations are **assumed** to be individual trading-day sales snapshots based on holiday evidence; Walmart's data dictionary/client should confirm the grain before final reporting.
+- The 50-to-363 conversion is a deliberately simple **extrapolation**, not actual audited annual sales. Thursday may differ from Monday/weekend sales; demand is seasonal, observations can be missing, and case figures are perturbed/deidentified.
+- The healthy-days model is **not a confidence interval**; mean- and median-based results are alternative benchmarks. Promotions, demand spikes causing stockouts, and assortment churn can bias comparisons. The method nets losses and gains per store-item before treating only positive net gaps as potential opportunity. This conditional positive-shortfall method can still substantially overstate any causal loss.
+- **Do not multiply availability, FTPR or nil-pick percentages by 7.26.** They are rates. Sampled sales and modeled scenario *dollars* have different meanings and are never labeled interchangeable.
+- The 95% scenario target is exploratory, not a Walmart-approved operational standard. A scenario's recovery percentage is an assumed, not measured, conversion rate.
+- The six-week FTPR dataset is not annualized. Its rates are observed-window summaries.
+- Both dashboards still process uploaded data in your Streamlit host, even with a public or private GitHub repository. Get appropriate data-sharing approval and restrict access.
 
-Top-level application files should be:
-
-```
-app.py
-analysis.py
-visuals.py
-opportunity.py        # NEW
-v5_views.py           # NEW
-requirements.txt
-README.md
-.gitignore
-.streamlit/config.toml
-```
-
-Optional automated test: `python -m unittest discover -s tests` after installing the requirements. The tests use tiny synthetic data; your original datasets are not bundled.
-
-## Important methodology and disclosure
-
-- **Sampled dates:** Source sales observations cover 52 sampled dates, **not** all 365 daily observations. Dollar scenario totals apply **only to observed sampled rows**. There is no annual extrapolation.
-- **Unit price:** Weighted transaction proxy from `sales_amt / unit_qty` restricted to positive sales and unit rows; use store-item history first, item-wide fallback second. It is not a margin or realized future selling price.
-- **Scenario opportunity:** Target-in-stock gap is calculated on **each row**, not from a brand-average gap, so a brand with an average above 95% may still have at-risk individual items. Zero-gap rows contribute $0 to the modeled *increment*, which does not imply $0 sales or $0 total lost sales.
-- **Recovery:** Adjustable assumed fraction of modeled demand opportunity captured as incremental purchases. Accounts for substitution/conversion only by assumption; not estimated from a causal experiment.
-- **Forecast quality:** `fcst_dmand_each_qty` needs business-definition validation. Using it as full-availability demand can be biased. Observed 0% in-stock rows may simultaneously show positive sales; these discrepancies are flagged.
-- **Availability missingness:** Missing values and CSD Singles' all-missing availability are not treated as 0% and cannot be assigned opportunity dollars under this formula. Data availability and model eligibility are displayed.
-- **FTPR:** Uses its ~six-week window and is aggregated **before** joining to brand tables, avoiding duplicating rate records across weekly rows. Reported rates may not reconcile with counts due to perturbation.
-- **Operational diagnosis:** Delivery patterns and merchandising time are **synthetic**; delivery schedule and time fields are strings (e.g. `Tue,Fri`, `08:15`). The app presents clues, not causal attribution.
-- **All case sales and inventory figures are deidentified/perturbed and must not be represented as actual Walmart financial results.**
-
-## Privacy
-
-- Source CSVs are **not included** in this package or embedded in GitHub code.
-- Manual file uploads remain required each new Streamlit session; no persistent data database is configured.
-- Session-scoped `st.cache_data(scope="session")` is used for parsed CSVs, not global shared data caches. Uploads still travel to and are processed on the **Streamlit host**. Confirm third-party cloud processing approval with your sponsor, restrict app/repository access, and handle exports securely.
-
-## Local launch (optional)
+## Optional tests and local use
 
 ```bash
 python3 -m pip install -r requirements.txt
+python3 -m unittest discover -s tests
 python3 -m streamlit run app.py
 ```
