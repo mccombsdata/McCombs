@@ -156,31 +156,44 @@ def opportunity_scatter(frame, label, reference=95, min_coverage=70, title='Avai
     return style_plot(fig,520),view
 
 
-def availability_matrix(summary, brands, min_coverage=70, metric='avg_instock'):
-    """Grays out low-coverage and missing brand-store intersections; no fake zeros."""
-    sb=summary.copy()
-    sb['coverage_pct']=100-sb['missing_instock_pct']
-    sb=sb[sb['brand'].astype(str).isin(brands)]
-    stores=sorted(sb['store_id'].astype(str).unique().tolist())
-    brands=list(brands)
-    vals=sb.assign(store_id=sb['store_id'].astype(str),brand=sb['brand'].astype(str))
-    availability=vals.pivot(index='store_id',columns='brand',values=metric).reindex(index=stores,columns=brands)
-    cov=vals.pivot(index='store_id',columns='brand',values='coverage_pct').reindex(index=stores,columns=brands)
-    availability=availability.mask(cov.lt(min_coverage))
-    z=availability.to_numpy(dtype=float)
-    fig=go.Figure(data=go.Heatmap(
-        z=z,x=brands,y=stores,zmin=0,zmax=100,colorscale=heat_scale(),
-        customdata=cov.to_numpy(dtype=float),
-        hovertemplate='Store: %{y}<br>Brand: %{x}<br>Observed availability: %{z:.1f}%'
-                      '<br>Coverage: %{customdata:.1f}%<extra></extra>',
+def availability_matrix(summary, brands, min_coverage=70, metric='avg_instock',
+                        dimension='brand'):
+    """Store × brand/vendor availability, with gray for missing/low-coverage cells.
+
+    ``brands`` is retained as the positional argument for backward compatibility.
+    ``dimension`` selects the group whose labels occupy the heatmap columns.
+    """
+    if dimension not in ('brand', 'vendor'):
+        raise ValueError('Heatmap dimension must be brand or vendor')
+    sb = summary.copy()
+    sb['coverage_pct'] = 100 - sb['missing_instock_pct']
+    labels = [str(v) for v in brands]
+    sb = sb[sb[dimension].astype(str).isin(labels)]
+    stores = sorted(sb['store_id'].astype(str).unique().tolist())
+    values = sb.assign(store_id=sb['store_id'].astype(str),
+                       **{dimension:sb[dimension].astype(str)})
+    rates = values.pivot(index='store_id',columns=dimension,values=metric).reindex(
+        index=stores,columns=labels)
+    coverage = values.pivot(index='store_id',columns=dimension,values='coverage_pct').reindex(
+        index=stores,columns=labels)
+    # Keep coverage available for inspection, but do not color low-coverage observations as poor.
+    masked = rates.mask(coverage.lt(min_coverage) | coverage.isna())
+    z = masked.to_numpy(dtype=float)
+    fig = go.Figure(data=go.Heatmap(
+        z=z,x=labels,y=stores,zmin=0,zmax=100,colorscale=heat_scale(),
+        customdata=coverage.to_numpy(dtype=float),
+        hovertemplate=(f'Store: %{{y}}<br>{dimension.title()}: %{{x}}'
+                       '<br>Observed in-stock: %{z:.1f}%'
+                       '<br>Coverage: %{customdata:.1f}%<extra></extra>'),
         colorbar=dict(title='In-stock %',thickness=13,len=.79,
-                      tickvals=[0,70,80,90,95,100], ticktext=['0.0%','70.0%','80.0%','90.0%','95.0%','100.0%']),
+                      tickvals=[0,70,80,90,95,100],
+                      ticktext=['0.0%','70.0%','80.0%','90.0%','95.0%','100.0%']),
         xgap=2,ygap=2,
     ))
-    fig.update_layout(title='Brand × store availability heatmap',
+    fig.update_layout(title=f'{dimension.title()} × store availability heatmap',
                       plot_bgcolor='#EDF0F4',height=max(480,30*len(stores)+120))
     fig.update_xaxes(side='top',tickangle=-40,automargin=True)
     fig.update_yaxes(autorange='reversed',automargin=True)
     fig=style_plot(fig,height=max(480,30*len(stores)+120))
-    fig.update_layout(plot_bgcolor='#EDF0F4')  # muted blanks, never red
-    return fig,availability
+    fig.update_layout(plot_bgcolor='#EDF0F4')
+    return fig,masked
